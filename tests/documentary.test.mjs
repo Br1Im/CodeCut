@@ -1,0 +1,51 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import readline from 'node:readline';
+import {spawn,execFileSync} from 'node:child_process';
+const base=fileURLToPath(new URL('../',import.meta.url)), temp=await fs.mkdtemp(path.join(os.tmpdir(),'cc-doc-check-'));
+let child;
+try{
+ await fs.mkdir(path.join(temp,'Inbox'));
+ const inbox=path.join(temp,'Inbox');
+ const v=path.join(inbox,'proof.mp4'),a=path.join(inbox,'narration.wav');
+ const ff=['-nostdin','-hide_banner','-loglevel','error'];
+ execFileSync('ffmpeg',[...ff,'-f','lavfi','-i','testsrc2=s=640x360:r=24:d=5','-c:v','libx264','-threads','2',v]);
+ execFileSync('ffmpeg',[...ff,'-f','lavfi','-i','sine=frequency=280:sample_rate=48000:duration=2.8','-af','volume=0.15','-c:a','pcm_s16le',a]);
+ child=spawn(process.execPath,[path.join(base,'station.mjs'),'stdio'],{env:{...process.env,MIDAS_WORKSPACE:temp,FISH_API_KEY:''},stdio:['pipe','pipe','inherit']});
+ let serial=0;
+ const pending=new Map(), lines=readline.createInterface({input:child.stdout});
+ lines.on('line',line=>{const m=JSON.parse(line),p=pending.get(m.id);if(p){p(m);pending.delete(m.id)}});
+ child.once('exit',()=>{for(const resolve of pending.values())resolve({error:{message:'Station exited'}})});
+ const rpc=(method,params)=>new Promise(resolve=>{const id=++serial;pending.set(id,resolve);child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n')});
+ const call=async(name,args={},fail=false)=>{
+  const d=await rpc('tools/call',{name,arguments:args});
+  assert.equal(!!(d.error||d.result.isError),fail,JSON.stringify(d).slice(0,400));
+  if(fail)return d.error?.message??d.result.content[0].text;
+  return JSON.parse(d.result.content[0].text);
+ };
+ const init=await rpc('initialize',{protocolVersion:'2025-03-26'});assert.equal(init.result.serverInfo.version,'0.11.0');
+ const listing=await rpc('tools/list');const voices=listing.result.tools.find(t=>t.name==='fish_voiceover');assert(voices.annotations.openWorldHint);
+ const status=await call('fish_voice_status');assert.equal(status.configured,false);
+ assert.match(await call('fish_voiceover',{text:'Тест.',confirmExternal:false},true),/approval/);
+ assert.match(await call('fish_voiceover',{text:'Тест.',confirmExternal:true},true),/key|FISH_API_KEY/i);
+ const full=JSON.parse(await fs.readFile(path.join(base,'Documentary','atlantic-45.json'),'utf8'));
+ const list=await call('doc_shotlist',full);assert.equal(list.plannedMs,45000);assert.equal(list.scenes.length,9);assert.equal(list.alerts.length,0);
+ const prompt=await call('doc_prompts');assert(prompt.text.length>2000);assert.match(prompt.text,/источник/i);
+ const plan={title:'Проверка',sources:[{id:'src',label:'Internet Society',url:'https://www.internetsociety.org/'}],scenes:[{id:'shot-1',kind:'reconstruction',durationMs:2200,narration:'Проверка дикторского трека. Длина берётся из файла.',visual:'Общий план',sound:'Тестовый тон',sourceIds:['src'],reconstruction:true}]};
+ const {media}=await call('list_media');const vid=media.find(o=>o.name==='proof.mp4').assetId, voice=media.find(o=>o.name==='narration.wav').assetId;
+ const args={plan,assets:[{id:'shot-1',videoAssetId:vid,voiceAssetId:voice}]};
+ const dry=await call('doc_assemble',args);assert.equal(dry.durationMs,3250);assert.equal(dry.timings[0].narrationMs,2800);assert.equal(dry.applied,false);assert.equal(dry.captions[0].text.startsWith('РЕКОНСТРУКЦИЯ'),true);
+ assert.equal((await call('get_timeline')).revision,0);await call('doc_assemble',{...args,apply:true,expectedRevision:90},true);
+ const rejected=await call('doc_shotlist',{...plan,scenes:[{...plan.scenes[0],sourceIds:[]}]},true);assert.match(rejected,/reference/);
+ const saved=await call('doc_assemble',{...args,apply:true,expectedRevision:0});assert.equal(saved.timeline.revision,1);assert.equal(saved.timeline.soundEffects[0].atMs,240);
+ const job=await call('render_video',{name:'doc-proof',quality:'preview',aspect:'16:9',expectedRevision:1});
+ let q;for(let i=0;i<100;i++){q=await call('render_status',{jobId:job.jobId});if(q.status!=='running')break;await new Promise(r=>setTimeout(r,150));}
+ assert.equal(q.status,'complete',JSON.stringify(q)); const report=JSON.parse(execFileSync('ffprobe',['-v','error','-show_streams','-show_format','-of','json',q.path]));
+ assert(report.streams.some(x=>x.codec_type==='audio'));assert(report.streams.some(x=>x.codec_type==='video'));
+ assert(Math.abs(Number(report.format.duration)-3.25)<.2);
+ const undo=await call('undo_edit',{expectedRevision:1});assert.equal(undo.clips.length,0);
+ console.log('PASS documentary MCP: init, actual playbook, 45-second outline, no network on missing key, duration from voice, captions, no source path access, dry run, revision conflict, real MP4 and undo');
+}finally{child?.stdin.end();child?.kill();await fs.rm(temp,{recursive:true,force:true})}

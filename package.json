@@ -1,0 +1,13 @@
+{
+  "name": "codecut",
+  "version": "0.11.0",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=22"},
+  "scripts": {
+    "start": "node station.mjs stdio",
+    "test:voice": "node --test tests/fish-voice.test.mjs",
+    "test:documentary": "node tests/documentary.test.mjs",
+    "test:shotcut": "node tests/shotcut.test.mjs"
+  }
+}

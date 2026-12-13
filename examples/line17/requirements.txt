@@ -1,0 +1,7 @@
+numpy
+scipy
+pillow
+moderngl
+glcontext
+opencv-python-headless
+skia-python
